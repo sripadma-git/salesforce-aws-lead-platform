@@ -1,0 +1,105 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Salesforce lead intake through API Gateway, Lambda and SQS.
+
+Parameters:
+  SalesforceLoginUrl:
+    Type: String
+    Description: Salesforce My Domain URL, e.g. https://your-domain.my.salesforce.com
+  SalesforceClientId:
+    Type: String
+    NoEcho: true
+    Description: Salesforce OAuth consumer key
+  SalesforceClientSecret:
+    Type: String
+    NoEcho: true
+    Description: Salesforce OAuth consumer secret
+  SalesforceApiVersion:
+    Type: String
+    Default: v60.0
+  StageName:
+    Type: String
+    Default: prod
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 25
+    MemorySize: 256
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        LOG_LEVEL: INFO
+
+Resources:
+  LeadDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  LeadQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt LeadDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  LeadApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Ref StageName
+      EndpointConfiguration: REGIONAL
+
+  LeadIngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.ingest.handler
+      Environment:
+        Variables:
+          LEAD_QUEUE_URL: !Ref LeadQueue
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt LeadQueue.QueueName
+      Events:
+        CreateLead:
+          Type: Api
+          Properties:
+            RestApiId: !Ref LeadApi
+            Path: /leads
+            Method: post
+
+  SalesforceLeadWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.worker.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          SALESFORCE_LOGIN_URL: !Ref SalesforceLoginUrl
+          SALESFORCE_CLIENT_ID: !Ref SalesforceClientId
+          SALESFORCE_CLIENT_SECRET: !Ref SalesforceClientSecret
+          SALESFORCE_API_VERSION: !Ref SalesforceApiVersion
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt LeadQueue.QueueName
+      Events:
+        LeadQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt LeadQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+Outputs:
+  LeadApiUrl:
+    Description: POST lead submissions to this URL
+    Value: !Sub "https://${LeadApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/leads"
+  LeadQueueUrl:
+    Value: !Ref LeadQueue
+  LeadDeadLetterQueueUrl:
+    Value: !Ref LeadDeadLetterQueue

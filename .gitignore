@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.aws-sam/
+.sam/
+samconfig.toml
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
